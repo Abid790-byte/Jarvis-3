@@ -1,0 +1,972 @@
+name: Build Jarvis
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/jarvis/app
+          mkdir -p app/src/main/res/xml
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.jarvis.app'
+              compileSdk 34
+              defaultConfig { applicationId 'com.jarvis.app'; minSdk 26; targetSdk 34; versionCode 3; versionName '3.0' }
+          }
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100" />
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
+            <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+            </queries>
+            <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service
+                  android:name=".JarvisControlService"
+                  android:exported="true"
+                  android:label="Jarvis Screen Control"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data
+                    android:name="android.accessibilityservice"
+                    android:resource="@xml/accessibility_service_config"/>
+              </service>
+              <receiver android:name=".QuickActionReceiver" android:exported="false"/>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/ThemeConfig.java <<'EOF'
+          package com.jarvis.app;
+
+          class ThemeConfig {
+              static class Palette {
+                  final String name;
+                  final int orbPrimary;
+                  final int orbCore;
+                  final int stroke;
+                  final int glowTop;
+                  final int glowMid;
+                  final int glowBottom;
+                  final int[] waves;
+
+                  Palette(String name, int orbPrimary, int orbCore, int stroke,
+                          int glowTop, int glowMid, int glowBottom, int[] waves) {
+                      this.name = name;
+                      this.orbPrimary = orbPrimary;
+                      this.orbCore = orbCore;
+                      this.stroke = stroke;
+                      this.glowTop = glowTop;
+                      this.glowMid = glowMid;
+                      this.glowBottom = glowBottom;
+                      this.waves = waves;
+                  }
+              }
+
+              static final Palette[] THEMES = {
+                  new Palette("Liquid Blue", 0xFF56A8FF, 0x8879B8FF, 0x66A8E6FF,
+                      0x66257CFF, 0x55B83280, 0x5500D4B8,
+                      new int[]{0x666CE5FF, 0x66C084FC, 0x5534D399}),
+                  new Palette("Emerald Aura", 0xFF10B981, 0x8834D399, 0x666EE7B7,
+                      0x66059669, 0x550284C7, 0x5514B8A6,
+                      new int[]{0x6634D399, 0x6638BDF8, 0x55A7F3D0}),
+                  new Palette("Crimson Pulse", 0xFFF43F5E, 0x88FB7185, 0x66FDA4AF,
+                      0x66E11D48, 0x559333EA, 0x55F97316,
+                      new int[]{0x66FB7185, 0x66C084FC, 0x55FDBA74}),
+                  new Palette("Solar Gold", 0xFFF59E0B, 0x88FBBF24, 0x66FDE68A,
+                      0x66D97706, 0x55DB2777, 0x55EAB308,
+                      new int[]{0x66FBBF24, 0x66F472B6, 0x55FEF08A}),
+                  new Palette("Cyber Violet", 0xFFA855F7, 0x88C084FC, 0x66E9D5FF,
+                      0x667E22CE, 0x552563EB, 0x55EC4899,
+                      new int[]{0x66C084FC, 0x6660A5FA, 0x55F472B6})
+              };
+
+              static volatile int current = 0;
+
+              static Palette active() {
+                  return THEMES[current % THEMES.length];
+              }
+
+              static Palette next() {
+                  current = (current + 1) % THEMES.length;
+                  return active();
+              }
+
+              static boolean setByName(String q) {
+                  String s = q.toLowerCase();
+                  for (int i = 0; i < THEMES.length; i++) {
+                      if (s.contains(THEMES[i].name.toLowerCase().split(" ")[0])) {
+                          current = i;
+                          return true;
+                      }
+                  }
+                  return false;
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/GlassUI.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.content.Context;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.SystemClock;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          class GlassUI {
+              static final List<GradientDrawable> pills = new ArrayList<>();
+
+              static GradientDrawable pill(int fillColor, int strokeColor, float radiusDp, Context c) {
+                  float d = c.getResources().getDisplayMetrics().density;
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(fillColor);
+                  gd.setCornerRadius(radiusDp * d);
+                  gd.setStroke(Math.max(2, Math.round(1.4f * d)), strokeColor);
+                  pills.add(gd);
+                  return gd;
+              }
+
+              static void refreshStrokes(Context c) {
+                  float d = c.getResources().getDisplayMetrics().density;
+                  int stroke = ThemeConfig.active().stroke;
+                  for (GradientDrawable gd : pills) {
+                      gd.setStroke(Math.max(2, Math.round(1.4f * d)), stroke);
+                  }
+              }
+
+              static void animatePress(View v, Runnable action) {
+                  v.setOnTouchListener((view, ev) -> {
+                      if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                          view.animate().scaleX(0.95f).scaleY(0.95f).setDuration(85).start();
+                      } else if (ev.getAction() == MotionEvent.ACTION_UP) {
+                          view.animate().scaleX(1f).scaleY(1f).setDuration(130).start();
+                          view.performClick();
+                          action.run();
+                      } else if (ev.getAction() == MotionEvent.ACTION_CANCEL) {
+                          view.animate().scaleX(1f).scaleY(1f).setDuration(130).start();
+                      }
+                      return true;
+                  });
+              }
+
+              static Button glassButton(Context c, String label, Runnable action) {
+                  Button b = new Button(c);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextColor(0xFFF4F8FF);
+                  b.setTextSize(14f);
+                  b.setBackground(pill(0x24FFFFFF, ThemeConfig.active().stroke, 26f, c));
+                  b.setStateListAnimator(null);
+                  animatePress(b, action);
+                  return b;
+              }
+          }
+
+          class AmbientBackdrop extends View {
+              final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              final long start = SystemClock.elapsedRealtime();
+
+              AmbientBackdrop(Context c) {
+                  super(c);
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  float w = getWidth(), h = getHeight();
+                  if (w <= 0 || h <= 0) return;
+                  float t = (SystemClock.elapsedRealtime() - start) / 1000f;
+                  ThemeConfig.Palette pal = ThemeConfig.active();
+                  c.drawColor(0xFF070B14);
+
+                  float cx1 = w * (0.3f + 0.12f * (float) Math.sin(t * 0.6f));
+                  float cy1 = h * (0.2f + 0.06f * (float) Math.cos(t * 0.5f));
+                  p.setShader(new RadialGradient(cx1, cy1, w * 0.78f,
+                      new int[]{pal.glowTop, 0x1812387A, 0x00070B14}, null, Shader.TileMode.CLAMP));
+                  c.drawRect(0, 0, w, h, p);
+
+                  float cx2 = w * (0.85f + 0.1f * (float) Math.cos(t * 0.45f));
+                  float cy2 = h * (0.52f + 0.08f * (float) Math.sin(t * 0.55f));
+                  p.setShader(new RadialGradient(cx2, cy2, w * 0.68f,
+                      new int[]{pal.glowMid, 0x184A154B, 0x00070B14}, null, Shader.TileMode.CLAMP));
+                  c.drawRect(0, 0, w, h, p);
+
+                  float cx3 = w * (0.5f + 0.15f * (float) Math.sin(t * 0.4f));
+                  float cy3 = h * 0.92f;
+                  p.setShader(new RadialGradient(cx3, cy3, w * 0.72f,
+                      new int[]{pal.glowBottom, 0x18005A52, 0x00070B14}, null, Shader.TileMode.CLAMP));
+                  c.drawRect(0, 0, w, h, p);
+
+                  p.setShader(null);
+                  postInvalidateOnAnimation();
+              }
+          }
+
+          class WaveOverlay extends View {
+              final Paint wavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              final Path path = new Path();
+              final long start = SystemClock.elapsedRealtime();
+              volatile int mood;
+
+              WaveOverlay(Context c) {
+                  super(c);
+                  wavePaint.setStyle(Paint.Style.STROKE);
+                  wavePaint.setStrokeWidth(3f);
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  float w = getWidth(), h = getHeight();
+                  if (w <= 0 || h <= 0) return;
+                  float t = (SystemClock.elapsedRealtime() - start) / 1000f;
+                  float amp = mood == 1 ? h * 0.16f : mood == 3 ? h * 0.13f : h * 0.06f;
+                  int[] colors = ThemeConfig.active().waves;
+                  for (int row = 0; row < 3; row++) {
+                      path.reset();
+                      wavePaint.setColor(colors[row]);
+                      float baseY = h * (0.48f + row * 0.14f);
+                      for (float x = 0; x <= w; x += 14f) {
+                          float y = baseY + (float) Math.sin(x * 0.018f + t * (1.8f + row * 0.5f) + row) * amp;
+                          if (x == 0) path.moveTo(x, y);
+                          else path.lineTo(x, y);
+                      }
+                      c.drawPath(path, wavePaint);
+                  }
+                  postInvalidateOnAnimation();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/Orb.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.content.Context;
+          import android.graphics.*;
+          import android.os.SystemClock;
+          import android.view.View;
+
+          public class Orb extends View {
+              volatile int state; // 0 idle, 1 listening, 2 thinking, 3 speaking
+              final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              final long boot = SystemClock.elapsedRealtime();
+
+              public Orb(Context c) {
+                  super(c);
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  float w = getWidth(), h = getHeight();
+                  if (w <= 0 || h <= 0) return;
+                  float t = (SystemClock.elapsedRealtime() - boot) / 1000f;
+                  ThemeConfig.Palette pal = ThemeConfig.active();
+
+                  // Liquid glass opening animation
+                  float intro = Math.min(1f, t / 0.85f);
+                  float easeOut = 1f - (float) Math.pow(1f - intro, 3);
+                  float scale = 0.25f + 0.75f * easeOut;
+
+                  float x = w / 2f;
+                  float y = h / 2f;
+                  float r = Math.min(w, h) * 0.35f * scale;
+
+                  float speed = state == 1 ? 8.5f : state == 2 ? 5.5f : state == 3 ? 6.5f : 2.2f;
+                  float breathe = 1f + (float) Math.sin(t * speed) * (state == 1 ? 0.12f : 0.035f);
+                  float orbR = r * breathe;
+
+                  int accent = state == 1 ? 0xFF00FFB0 : state == 2 ? 0xFFFFB84D : pal.orbPrimary;
+
+                  // Outer glow
+                  p.setStyle(Paint.Style.FILL);
+                  p.setShader(new RadialGradient(x, y, orbR * 1.55f,
+                      new int[]{0x55FFFFFF, accent & 0x66FFFFFF, Color.TRANSPARENT}, null, Shader.TileMode.CLAMP));
+                  c.drawCircle(x, y, orbR * 1.55f, p);
+
+                  // Liquid glass sphere body
+                  p.setShader(new RadialGradient(x - orbR * 0.25f, y - orbR * 0.3f, orbR * 1.3f,
+                      new int[]{0xCCFFFFFF, pal.orbCore, 0x5529498A, 0x33121C36},
+                      new float[]{0f, 0.36f, 0.78f, 1f}, Shader.TileMode.CLAMP));
+                  c.drawCircle(x, y, orbR, p);
+                  p.setShader(null);
+
+                  // Top-left specular highlight
+                  p.setColor(0x99FFFFFF);
+                  c.drawOval(new RectF(x - orbR * 0.55f, y - orbR * 0.72f, x + orbR * 0.12f, y - orbR * 0.18f), p);
+
+                  // Refractive glass rim
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(4f * scale);
+                  p.setColor(pal.stroke | 0x88000000);
+                  c.drawCircle(x, y, orbR, p);
+
+                  // Orbital ring
+                  float spin = (t * (state == 2 ? 220f : 38f)) % 360f;
+                  p.setStrokeWidth(5f * scale);
+                  p.setColor(accent);
+                  RectF ring = new RectF(x - orbR * 1.24f, y - orbR * 1.05f, x + orbR * 1.24f, y + orbR * 1.05f);
+                  c.save();
+                  c.rotate(-14f, x, y);
+                  c.drawArc(ring, spin, 95f, false, p);
+                  c.restore();
+
+                  if (state == 3) {
+                      for (int i = 0; i < 3; i++) {
+                          float wave = (t * 1.1f + i / 3f) % 1f;
+                          p.setAlpha((int) (180 * (1f - wave)));
+                          c.drawCircle(x, y, orbR * (1f + wave * 0.45f), p);
+                      }
+                  }
+
+                  postInvalidateOnAnimation();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/JarvisControlService.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Path;
+          import android.util.DisplayMetrics;
+          import android.view.accessibility.AccessibilityEvent;
+
+          public class JarvisControlService extends AccessibilityService {
+              static JarvisControlService instance;
+
+              @Override
+              protected void onServiceConnected() {
+                  instance = this;
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {}
+
+              @Override
+              public void onInterrupt() {}
+
+              @Override
+              public void onDestroy() {
+                  instance = null;
+                  super.onDestroy();
+              }
+
+              static boolean isReady() {
+                  return instance != null;
+              }
+
+              static void scrollDown() {
+                  if (instance == null) return;
+                  DisplayMetrics dm = instance.getResources().getDisplayMetrics();
+                  float x = dm.widthPixels * 0.5f;
+                  instance.swipe(x, dm.heightPixels * 0.72f, x, dm.heightPixels * 0.28f, 260);
+              }
+
+              static void scrollUp() {
+                  if (instance == null) return;
+                  DisplayMetrics dm = instance.getResources().getDisplayMetrics();
+                  float x = dm.widthPixels * 0.5f;
+                  instance.swipe(x, dm.heightPixels * 0.32f, x, dm.heightPixels * 0.76f, 260);
+              }
+
+              static void refreshPage() {
+                  if (instance == null) return;
+                  DisplayMetrics dm = instance.getResources().getDisplayMetrics();
+                  float x = dm.widthPixels * 0.5f;
+                  instance.swipe(x, dm.heightPixels * 0.24f, x, dm.heightPixels * 0.78f, 380);
+              }
+
+              private void swipe(float x1, float y1, float x2, float y2, long durationMs) {
+                  Path p = new Path();
+                  p.moveTo(x1, y1);
+                  p.lineTo(x2, y2);
+                  GestureDescription.StrokeDescription stroke =
+                      new GestureDescription.StrokeDescription(p, 0, durationMs);
+                  dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/QuickActionReceiver.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.app.*;
+          import android.content.*;
+          import android.os.Build;
+          import android.provider.Settings;
+          import android.widget.Toast;
+
+          public class QuickActionReceiver extends BroadcastReceiver {
+              static final String CH_ID = "jarvis_controls";
+              static final String ACT_SCROLL_DOWN = "com.jarvis.app.SCROLL_DOWN";
+              static final String ACT_SCROLL_UP = "com.jarvis.app.SCROLL_UP";
+              static final String ACT_REFRESH = "com.jarvis.app.REFRESH";
+
+              @Override
+              public void onReceive(Context c, Intent intent) {
+                  String act = intent.getAction();
+                  if (act == null) return;
+                  if (!JarvisControlService.isReady()) {
+                      Toast.makeText(c, "Turn on Jarvis Screen Control in Accessibility first", Toast.LENGTH_SHORT).show();
+                      Intent s = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      c.startActivity(s);
+                      return;
+                  }
+                  if (ACT_SCROLL_DOWN.equals(act)) JarvisControlService.scrollDown();
+                  else if (ACT_SCROLL_UP.equals(act)) JarvisControlService.scrollUp();
+                  else if (ACT_REFRESH.equals(act)) JarvisControlService.refreshPage();
+              }
+
+              static void showControlNotification(Context c) {
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      NotificationChannel ch = new NotificationChannel(CH_ID, "Jarvis Quick Controls", NotificationManager.IMPORTANCE_LOW);
+                      nm.createNotificationChannel(ch);
+                  }
+                  PendingIntent openApp = PendingIntent.getActivity(c, 0,
+                      new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                  PendingIntent downPi = PendingIntent.getBroadcast(c, 1,
+                      new Intent(c, QuickActionReceiver.class).setAction(ACT_SCROLL_DOWN), PendingIntent.FLAG_IMMUTABLE);
+                  PendingIntent upPi = PendingIntent.getBroadcast(c, 2,
+                      new Intent(c, QuickActionReceiver.class).setAction(ACT_SCROLL_UP), PendingIntent.FLAG_IMMUTABLE);
+                  PendingIntent refPi = PendingIntent.getBroadcast(c, 3,
+                      new Intent(c, QuickActionReceiver.class).setAction(ACT_REFRESH), PendingIntent.FLAG_IMMUTABLE);
+
+                  Notification n = new Notification.Builder(c, CH_ID)
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentTitle("Jarvis Quick Controls")
+                      .setContentText("Scroll or refresh any app from the shade")
+                      .setContentIntent(openApp)
+                      .setOngoing(true)
+                      .addAction(new Notification.Action.Builder(null, "Scroll ↓", downPi).build())
+                      .addAction(new Notification.Action.Builder(null, "Scroll ↑", upPi).build())
+                      .addAction(new Notification.Action.Builder(null, "Refresh", refPi).build())
+                      .build();
+                  nm.notify(3001, n);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/MainActivity.java <<'EOF'
+          package com.jarvis.app;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.hardware.camera2.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.AlarmClock;
+          import android.provider.Settings;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.text.InputType;
+          import android.view.*;
+          import android.widget.*;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+          import java.util.regex.*;
+          import org.json.*;
+
+          public class MainActivity extends Activity {
+              static final String MODEL = "gemini-3.5-flash-lite";
+              TextView log;
+              ScrollView scroll;
+              EditText input;
+              TextToSpeech tts;
+              Orb orb;
+              WaveOverlay waves;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  ThemeConfig.current = getPreferences(0).getInt("theme_idx", 0);
+                  GlassUI.pills.clear();
+
+                  float d = getResources().getDisplayMetrics().density;
+                  int pad = Math.round(16 * d);
+                  int gap = Math.round(8 * d);
+
+                  FrameLayout container = new FrameLayout(this);
+                  container.addView(new AmbientBackdrop(this), new FrameLayout.LayoutParams(-1, -1));
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(pad, pad, pad, pad);
+
+                  orb = new Orb(this);
+                  root.addView(orb, new LinearLayout.LayoutParams(-1, Math.round(165 * d)));
+
+                  // Frosted chat box with wave overlay
+                  FrameLayout chatCard = new FrameLayout(this);
+                  chatCard.setBackground(GlassUI.pill(0x22FFFFFF, ThemeConfig.active().stroke, 24f, this));
+                  chatCard.setClipToOutline(true);
+
+                  waves = new WaveOverlay(this);
+                  chatCard.addView(waves, new FrameLayout.LayoutParams(-1, -1));
+
+                  log = new TextView(this);
+                  log.setTextSize(15.5f);
+                  log.setTextColor(0xFFF5F9FF);
+                  int chatPad = Math.round(14 * d);
+                  log.setPadding(chatPad, chatPad, chatPad, chatPad);
+
+                  scroll = new ScrollView(this);
+                  scroll.addView(log);
+                  chatCard.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+
+                  LinearLayout.LayoutParams chatLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+                  chatLp.topMargin = gap;
+                  chatLp.bottomMargin = gap;
+                  root.addView(chatCard, chatLp);
+
+                  // Frosted input box
+                  input = new EditText(this);
+                  input.setHint("Ask Jarvis...");
+                  input.setHintTextColor(0x99DCEBFF);
+                  input.setTextColor(0xFFFFFFFF);
+                  input.setTextSize(15f);
+                  input.setSingleLine(true);
+                  input.setBackground(GlassUI.pill(0x22FFFFFF, ThemeConfig.active().stroke, 26f, this));
+                  input.setPadding(Math.round(18 * d), Math.round(11 * d), Math.round(18 * d), Math.round(11 * d));
+                  LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(-1, -2);
+                  inLp.bottomMargin = gap;
+                  root.addView(input, inLp);
+
+                  // 2-column glass button grid
+                  String[][] grid = {
+                      {"Send", "Speak"},
+                      {"Theme", "Controls"},
+                      {"Scroll ↓", "Refresh"},
+                      {"Scan phone", "Biggest apps"},
+                      {"Biggest files", "API key"}
+                  };
+                  for (String[] row : grid) {
+                      LinearLayout rowLayout = new LinearLayout(this);
+                      rowLayout.setOrientation(LinearLayout.HORIZONTAL);
+                      LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, Math.round(44 * d));
+                      rowLp.bottomMargin = gap;
+
+                      for (int col = 0; col < 2; col++) {
+                          String label = row[col];
+                          Button btn = GlassUI.glassButton(this, label, () -> onAction(label));
+                          LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(0, -1, 1f);
+                          if (col == 0) btnLp.rightMargin = gap / 2;
+                          else btnLp.leftMargin = gap / 2;
+                          rowLayout.addView(btn, btnLp);
+                      }
+                      root.addView(rowLayout, rowLp);
+                  }
+
+                  container.addView(root, new FrameLayout.LayoutParams(-1, -1));
+                  setContentView(container);
+
+                  if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) {
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
+                  }
+                  QuickActionReceiver.showControlNotification(this);
+
+                  tts = new TextToSpeech(this, s -> {});
+                  tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                      public void onStart(String id) { setMood(3); }
+                      public void onDone(String id) { setMood(0); }
+                      public void onError(String id) { setMood(0); }
+                  });
+                  say("Hello, I'm Jarvis. Theme: " + ThemeConfig.active().name + ".");
+              }
+
+              void setMood(int m) {
+                  runOnUiThread(() -> {
+                      orb.state = m;
+                      waves.mood = m;
+                  });
+              }
+
+              void switchTheme(ThemeConfig.Palette p) {
+                  getPreferences(0).edit().putInt("theme_idx", ThemeConfig.current).apply();
+                  GlassUI.refreshStrokes(this);
+                  say("Switched theme to " + p.name + ".");
+              }
+
+              void onAction(String label) {
+                  switch (label) {
+                      case "Send":
+                          String q = input.getText().toString();
+                          input.setText("");
+                          handle(q);
+                          break;
+                      case "Speak":
+                          listen();
+                          break;
+                      case "Theme":
+                          switchTheme(ThemeConfig.next());
+                          break;
+                      case "Controls":
+                          QuickActionReceiver.showControlNotification(this);
+                          if (!JarvisControlService.isReady()) {
+                              say("Enable Jarvis Screen Control in Accessibility, then use the notification bar.");
+                              startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                          } else {
+                              say("Quick controls active in your notification shade.");
+                          }
+                          break;
+                      case "Scroll ↓":
+                          runScreenAction("scroll_down");
+                          break;
+                      case "Refresh":
+                          runScreenAction("refresh");
+                          break;
+                      case "Scan phone":
+                          say(Health.report(this));
+                          break;
+                      case "Biggest apps":
+                          Health.apps(this);
+                          break;
+                      case "Biggest files":
+                          Health.files(this);
+                          break;
+                      case "API key":
+                          askKey();
+                          break;
+                  }
+              }
+
+              void runScreenAction(String mode) {
+                  if (!JarvisControlService.isReady()) {
+                      say("Turn on Jarvis Screen Control in Accessibility first.");
+                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                      return;
+                  }
+                  if ("scroll_down".equals(mode)) {
+                      JarvisControlService.scrollDown();
+                      say("Scrolling down.");
+                  } else if ("scroll_up".equals(mode)) {
+                      JarvisControlService.scrollUp();
+                      say("Scrolling up.");
+                  } else if ("refresh".equals(mode)) {
+                      JarvisControlService.refreshPage();
+                      say("Refreshing.");
+                  }
+              }
+
+              void listen() {
+                  if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) {
+                      requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 1);
+                      return;
+                  }
+                  if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+                      say("Voice input isn't available.");
+                      return;
+                  }
+                  tts.stop();
+                  android.speech.SpeechRecognizer r = android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+                  r.setRecognitionListener(new android.speech.RecognitionListener() {
+                      public void onReadyForSpeech(Bundle b) { setMood(1); }
+                      public void onResults(Bundle b) {
+                          setMood(0);
+                          r.destroy();
+                          ArrayList<String> list = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                          if (list != null && !list.isEmpty()) handle(list.get(0));
+                      }
+                      public void onError(int e) {
+                          setMood(0);
+                          r.destroy();
+                          say("I didn't catch that.");
+                      }
+                      public void onBeginningOfSpeech() {}
+                      public void onRmsChanged(float v) {}
+                      public void onBufferReceived(byte[] b) {}
+                      public void onEndOfSpeech() { setMood(2); }
+                      public void onPartialResults(Bundle b) {}
+                      public void onEvent(int t, Bundle b) {}
+                  });
+                  r.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM));
+              }
+
+              void say(String s) {
+                  runOnUiThread(() -> {
+                      log.append("Jarvis: " + s + "\n\n");
+                      scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
+                  });
+                  if (tts != null) tts.speak(s, TextToSpeech.QUEUE_ADD, null, "j");
+              }
+
+              void handle(String text) {
+                  String t = text.trim().toLowerCase(Locale.US).replace("a.m.", "am").replace("p.m.", "pm");
+                  if (t.isEmpty()) return;
+                  log.append("You: " + text + "\n\n");
+                  try {
+                      Matcher alarm = Pattern.compile("^(?:set )?(?:an )?alarm (?:for |at )?(\\d{1,2})(?::(\\d\\d))?\\s*(am|pm)?$").matcher(t);
+                      Matcher timer = Pattern.compile("^(?:set )?(?:a )?timer (?:for )?(\\d+) (second|minute|hour)s?$").matcher(t);
+                      if (alarm.find()) {
+                          int h = Integer.parseInt(alarm.group(1));
+                          int m = alarm.group(2) == null ? 0 : Integer.parseInt(alarm.group(2));
+                          if (alarm.group(3) != null) h = h % 12 + (alarm.group(3).equals("pm") ? 12 : 0);
+                          startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
+                              .putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m));
+                          say("Opening the alarm for you.");
+                      } else if (timer.find()) {
+                          int n = Integer.parseInt(timer.group(1));
+                          int unit = timer.group(2).equals("hour") ? 3600 : timer.group(2).equals("minute") ? 60 : 1;
+                          startActivity(new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, n * unit));
+                          say("Starting the timer.");
+                      } else if (t.contains("theme") || t.contains("color") || t.contains("colour")) {
+                          if (ThemeConfig.setByName(t)) switchTheme(ThemeConfig.active());
+                          else switchTheme(ThemeConfig.next());
+                      } else if (t.contains("scroll down")) {
+                          runScreenAction("scroll_down");
+                      } else if (t.contains("scroll up")) {
+                          runScreenAction("scroll_up");
+                      } else if (t.equals("refresh") || t.contains("refresh page") || t.contains("refresh screen")) {
+                          runScreenAction("refresh");
+                      } else if (t.matches(".*\\b(torch|flashlight)\\b.*") && t.matches(".*\\b(on|off)\\b.*")) {
+                          torch(!t.matches(".*\\boff\\b.*"));
+                      } else if (t.matches("^(scan|check)( my)? phone$")) {
+                          say(Health.report(this));
+                      } else if (t.matches("^(free( up)?|check)( my)? storage$")) {
+                          Health.apps(this);
+                      } else if (t.contains("my battery") || t.startsWith("battery")) {
+                          BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+                          say("Battery is at " + bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent.");
+                      } else if (t.matches("^(call|dial|open dialer).*")) {
+                          String num = t.replaceAll("[^0-9+]", "");
+                          if (num.isEmpty()) startActivity(new Intent(Intent.ACTION_DIAL));
+                          else startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + num)));
+                          say("Opening the dialer.");
+                      } else if (t.startsWith("open ")) {
+                          open(t.substring(5).trim());
+                      } else {
+                          ask(text);
+                      }
+                  } catch (Exception e) {
+                      say("I couldn't do that on this phone.");
+                  }
+              }
+
+              void torch(boolean on) throws Exception {
+                  CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  for (String id : cm.getCameraIdList()) {
+                      if (Boolean.TRUE.equals(cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                          cm.setTorchMode(id, on);
+                          say(on ? "Torch on." : "Torch off.");
+                          return;
+                      }
+                  }
+                  say("I can't find a flash.");
+              }
+
+              void open(String name) {
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  String found = null;
+                  for (ResolveInfo r : getPackageManager().queryIntentActivities(main, 0)) {
+                      String label = r.loadLabel(getPackageManager()).toString().toLowerCase(Locale.US);
+                      if (label.equals(name)) { found = r.activityInfo.packageName; break; }
+                      if (found == null && label.contains(name)) found = r.activityInfo.packageName;
+                  }
+                  if (found == null) { say("I couldn't find " + name + "."); return; }
+                  say("Opening " + name + ".");
+                  startActivity(getPackageManager().getLaunchIntentForPackage(found));
+              }
+
+              void askKey() {
+                  EditText e = new EditText(this);
+                  e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  new AlertDialog.Builder(this).setTitle("Paste your Gemini API key").setView(e)
+                      .setPositiveButton("Save", (d, w) -> getPreferences(0).edit()
+                          .putString("key", e.getText().toString().trim()).apply())
+                      .show();
+              }
+
+              void ask(String q) {
+                  String key = getPreferences(0).getString("key", "");
+                  if (key.isEmpty()) { say("Add your API key first."); return; }
+                  setMood(2);
+                  String info = Health.report(this);
+                  new Thread(() -> {
+                      String answer;
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(
+                              "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent").openConnection();
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key", key);
+                          c.setDoOutput(true);
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(60000);
+                          JSONObject part = new JSONObject().put("text", "You are Jarvis, a phone assistant. Reply briefly in plain text. Phone status: " + info + " User: " + q);
+                          JSONObject body = new JSONObject().put("contents", new JSONArray()
+                              .put(new JSONObject().put("parts", new JSONArray().put(part))));
+                          try (OutputStream o = c.getOutputStream()) { o.write(body.toString().getBytes("UTF-8")); }
+                          if (c.getResponseCode() != 200) {
+                              answer = "The AI returned error " + c.getResponseCode() + ".";
+                          } else {
+                              Scanner s = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A");
+                              answer = new JSONObject(s.next()).getJSONArray("candidates").getJSONObject(0)
+                                  .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                          }
+                      } catch (Exception e) {
+                          answer = "I couldn't reach the AI. Check your internet.";
+                      }
+                      setMood(0);
+                      say(answer);
+                  }).start();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (tts != null) tts.shutdown();
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/jarvis/app/Health.java <<'EOF'
+          package com.jarvis.app;
+          import android.app.*;
+          import android.app.usage.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.database.Cursor;
+          import android.net.*;
+          import android.os.*;
+          import android.os.storage.StorageManager;
+          import android.provider.*;
+          import java.util.*;
+
+          class Health {
+              static String gb(long b) { return String.format(Locale.US, "%.2f GB", b / 1e9); }
+
+              static String report(Context c) {
+                  ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+                  ((ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(m);
+                  StatFs s = new StatFs(Environment.getDataDirectory().getPath());
+                  Intent bat = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  float temp = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f : 0f;
+                  int level = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) : 0;
+                  ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+                  NetworkCapabilities n = cm.getNetworkCapabilities(cm.getActiveNetwork());
+                  boolean online = n != null && n.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                  String out = Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
+                      + ". Storage free " + gb(s.getAvailableBytes()) + " of " + gb(s.getTotalBytes())
+                      + ". RAM free " + gb(m.availMem) + " of " + gb(m.totalMem)
+                      + ". Battery " + level + "%, " + temp + " C. Internet " + (online ? "working." : "not working.");
+                  String bad = "";
+                  if (s.getAvailableBytes() < s.getTotalBytes() / 10) bad += " Storage is nearly full: check Biggest apps and files.";
+                  if (m.lowMemory) bad += " Memory is low: close apps you aren't using.";
+                  if (temp >= 42) bad += " Phone is hot: stop charging or gaming for a while.";
+                  if (level <= 20) bad += " Battery is low: charge now.";
+                  if (!online) bad += " Check Wi-Fi or mobile data.";
+                  return out + (bad.isEmpty() ? " No problems found in these checks." : bad);
+              }
+
+              static void list(Activity a, String title, List<String> names, List<Intent> go) {
+                  new AlertDialog.Builder(a).setTitle(title)
+                      .setItems(names.toArray(new String[0]), (d, i) -> {
+                          try { a.startActivity(go.get(i)); } catch (Exception e) { Toast.makeText(a, "Can't open this", 0).show(); }
+                      })
+                      .setNeutralButton("Storage settings", (d, w) -> a.startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)))
+                      .show();
+              }
+
+              static void apps(Activity a) {
+                  AppOpsManager ops = (AppOpsManager) a.getSystemService(Context.APP_OPS_SERVICE);
+                  if (ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), a.getPackageName()) != 0) {
+                      Toast.makeText(a, "Allow usage access for Jarvis, then tap again", 1).show();
+                      a.startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                      return;
+                  }
+                  new Thread(() -> {
+                      PackageManager pm = a.getPackageManager();
+                      StorageStatsManager sm = (StorageStatsManager) a.getSystemService(Context.STORAGE_STATS_SERVICE);
+                      List<Object[]> rows = new ArrayList<>();
+                      for (ApplicationInfo i : pm.getInstalledApplications(0)) try {
+                          StorageStats st = sm.queryStatsForPackage(StorageManager.UUID_DEFAULT, i.packageName, android.os.Process.myUserHandle());
+                          rows.add(new Object[]{st.getAppBytes() + st.getDataBytes(), i.loadLabel(pm).toString(), i.packageName});
+                      } catch (Exception e) { }
+                      rows.sort((x, y) -> Long.compare((Long) y[0], (Long) x[0]));
+                      List<String> names = new ArrayList<>();
+                      List<Intent> go = new ArrayList<>();
+                      for (Object[] r : rows.subList(0, Math.min(15, rows.size()))) {
+                          names.add(r[1] + "  " + gb((Long) r[0]));
+                          go.add(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + r[2])));
+                      }
+                      a.runOnUiThread(() -> list(a, "Biggest apps", names, go));
+                  }).start();
+              }
+
+              static void files(Activity a) {
+                  if (Build.VERSION.SDK_INT < 30) { Toast.makeText(a, "Needs Android 11 or newer", 1).show(); return; }
+                  if (!Environment.isExternalStorageManager()) {
+                      Toast.makeText(a, "Allow file access, then tap again", 1).show();
+                      a.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + a.getPackageName())));
+                      return;
+                  }
+                  List<String> names = new ArrayList<>();
+                  List<Intent> go = new ArrayList<>();
+                  Uri base = MediaStore.Files.getContentUri("external");
+                  try (Cursor c = a.getContentResolver().query(base, new String[]{"_id", "_display_name", "_size", "mime_type"},
+                          "mime_type IS NOT NULL", null, "_size DESC")) {
+                      while (c.moveToNext() && names.size() < 15) {
+                          names.add(c.getString(1) + "  " + gb(c.getLong(2)));
+                          go.add(new Intent(Intent.ACTION_VIEW)
+                              .setDataAndType(ContentUris.withAppendedId(base, c.getLong(0)), c.getString(3))
+                              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                      }
+                  }
+                  list(a, "Biggest files", names, go);
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
